@@ -290,17 +290,29 @@ class SmartInvoiceParser:
                             if not has_exclude_kw:
                                 text_clean = re.sub(r'[\s:：￥¥¥#]+', '', text)
                                 
-                                if '金额合计' in text_clean or '合计金额' in text_clean:
-                                    has_amount_kw = True
-                                elif '金额' in text_clean:
-                                    if '税额' not in text_clean:
-                                        has_amount_kw = True
+                                has_amount_in_text = '金额' in text_clean or '金额合计' in text_clean or '合计金额' in text_clean
+                                has_tax_in_text = '税额' in text_clean or '税额合计' in text_clean or '合计税额' in text_clean
                                 
-                                if '税额合计' in text_clean or '合计税额' in text_clean:
+                                if has_amount_in_text and not has_tax_in_text:
+                                    has_amount_kw = True
+                                elif has_tax_in_text and not has_amount_in_text:
                                     has_tax_kw = True
-                                elif '税额' in text_clean:
-                                    if '金额' not in text_clean:
-                                        has_tax_kw = True
+                                elif has_amount_in_text and has_tax_in_text:
+                                    amt_idx = text.find(amt_str)
+                                    amount_keyword_idx = text.find('金额')
+                                    tax_keyword_idx = text.find('税额')
+                                    
+                                    if amount_keyword_idx >= 0 and tax_keyword_idx >= 0:
+                                        if amount_keyword_idx < tax_keyword_idx:
+                                            if amt_idx < tax_keyword_idx:
+                                                has_amount_kw = True
+                                            else:
+                                                has_tax_kw = True
+                                        else:
+                                            if amt_idx < amount_keyword_idx:
+                                                has_tax_kw = True
+                                            else:
+                                                has_amount_kw = True
                             
                             already_exists = False
                             for existing in self.all_amount_values:
@@ -388,10 +400,29 @@ class SmartInvoiceParser:
             
             digit_matches = re.findall(r'\d+', best_code_block.get('text', ''))
             for digits in digit_matches:
-                if 10 <= len(digits) <= 14:
+                if len(digits) == 12:
                     if self._is_valid_invoice_code(digits):
                         self.invoice.invoice_code = digits
                         break
+            
+            if self.invoice.invoice_code is None:
+                for digits in digit_matches:
+                    if len(digits) == 10:
+                        if self._is_valid_invoice_code(digits):
+                            self.invoice.invoice_code = digits
+                            break
+            
+            if self.invoice.invoice_code is None:
+                nearby_codes_12 = []
+                for code in self.all_possible_numbers:
+                    if code['length'] == 12:
+                        if abs(code['y'] - keyword_y) < 1000:
+                            if self._is_valid_invoice_code(code['value']):
+                                nearby_codes_12.append(code)
+                
+                if nearby_codes_12:
+                    nearby_codes_12.sort(key=lambda c: abs(c['y'] - keyword_y))
+                    self.invoice.invoice_code = nearby_codes_12[0]['value']
             
             if self.invoice.invoice_code is None:
                 nearby_codes = []
@@ -402,8 +433,10 @@ class SmartInvoiceParser:
                                 nearby_codes.append(code)
                 
                 if nearby_codes:
-                    nearby_codes.sort(key=lambda c: abs(c['y'] - keyword_y))
+                    nearby_codes.sort(key=lambda c: (abs(c['y'] - keyword_y), -c['length']))
                     self.invoice.invoice_code = nearby_codes[0]['value']
+                    if len(self.invoice.invoice_code) != 12:
+                        self.invoice.validation_errors.append(f"发票代码长度异常: {len(self.invoice.invoice_code)}位（标准应为12位）")
         
         if number_keyword_blocks:
             number_keyword_blocks.sort(key=lambda x: x['y'])
@@ -412,11 +445,24 @@ class SmartInvoiceParser:
             
             digit_matches = re.findall(r'\d+', best_number_block.get('text', ''))
             for digits in digit_matches:
-                if 7 <= len(digits) <= 10:
+                if len(digits) == 8:
                     if digits != self.invoice.invoice_code:
                         if self._is_valid_invoice_number(digits):
                             self.invoice.invoice_number = digits
                             break
+            
+            if self.invoice.invoice_number is None:
+                nearby_numbers_8 = []
+                for num in self.all_possible_numbers:
+                    if num['length'] == 8:
+                        if abs(num['y'] - keyword_y) < 1000:
+                            if num['value'] != self.invoice.invoice_code:
+                                if self._is_valid_invoice_number(num['value']):
+                                    nearby_numbers_8.append(num)
+                
+                if nearby_numbers_8:
+                    nearby_numbers_8.sort(key=lambda n: abs(n['y'] - keyword_y))
+                    self.invoice.invoice_number = nearby_numbers_8[0]['value']
             
             if self.invoice.invoice_number is None:
                 nearby_numbers = []
@@ -428,21 +474,40 @@ class SmartInvoiceParser:
                                     nearby_numbers.append(num)
                 
                 if nearby_numbers:
-                    nearby_numbers.sort(key=lambda n: abs(n['y'] - keyword_y))
+                    nearby_numbers.sort(key=lambda n: (abs(n['y'] - keyword_y), -abs(n['length'] - 8)))
                     self.invoice.invoice_number = nearby_numbers[0]['value']
+                    if len(self.invoice.invoice_number) != 8:
+                        self.invoice.validation_errors.append(f"发票号码长度异常: {len(self.invoice.invoice_number)}位（标准应为8位）")
         
         if self.invoice.invoice_code is None:
             for code in self.all_possible_numbers:
-                if 10 <= code['length'] <= 14 and self._is_valid_invoice_code(code['value']):
+                if code['length'] == 12 and self._is_valid_invoice_code(code['value']):
                     self.invoice.invoice_code = code['value']
                     break
+            
+            if self.invoice.invoice_code is None:
+                for code in self.all_possible_numbers:
+                    if 10 <= code['length'] <= 14 and self._is_valid_invoice_code(code['value']):
+                        self.invoice.invoice_code = code['value']
+                        if len(self.invoice.invoice_code) != 12:
+                            self.invoice.validation_errors.append(f"发票代码长度异常: {len(self.invoice.invoice_code)}位（标准应为12位）")
+                        break
         
         if self.invoice.invoice_number is None:
             for num in self.all_possible_numbers:
-                if 7 <= num['length'] <= 10 and num['value'] != self.invoice.invoice_code:
+                if num['length'] == 8 and num['value'] != self.invoice.invoice_code:
                     if self._is_valid_invoice_number(num['value']):
                         self.invoice.invoice_number = num['value']
                         break
+            
+            if self.invoice.invoice_number is None:
+                for num in self.all_possible_numbers:
+                    if 7 <= num['length'] <= 10 and num['value'] != self.invoice.invoice_code:
+                        if self._is_valid_invoice_number(num['value']):
+                            self.invoice.invoice_number = num['value']
+                            if len(self.invoice.invoice_number) != 8:
+                                self.invoice.validation_errors.append(f"发票号码长度异常: {len(self.invoice.invoice_number)}位（标准应为8位）")
+                            break
     
     def _is_valid_invoice_code(self, code: str) -> bool:
         if code is None:
