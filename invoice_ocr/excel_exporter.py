@@ -4,6 +4,7 @@ import pandas as pd
 from openpyxl import Workbook
 from openpyxl.utils.dataframe import dataframe_to_rows
 from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
+from openpyxl.styles import numbers
 from .invoice_parser import InvoiceInfo
 
 
@@ -37,8 +38,6 @@ class ExcelExporter:
             }
             data.append(row)
         
-        df = pd.DataFrame(data, columns=self.columns)
-        
         output_dir = os.path.dirname(output_path)
         if output_dir and not os.path.exists(output_dir):
             os.makedirs(output_dir)
@@ -48,22 +47,48 @@ class ExcelExporter:
         ws_main = wb.active
         ws_main.title = '发票识别结果'
         
-        for r_idx, row in enumerate(dataframe_to_rows(df, index=False, header=True), 1):
-            for c_idx, value in enumerate(row, 1):
-                cell = ws_main.cell(row=r_idx, column=c_idx, value=value)
+        for c_idx, header in enumerate(self.columns, 1):
+            cell = ws_main.cell(row=1, column=c_idx, value=header)
+            cell.font = Font(bold=True)
+            cell.fill = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.alignment = Alignment(horizontal='center', vertical='center')
+        
+        code_col = None
+        number_col = None
+        tax_id_col = None
+        for idx, col in enumerate(self.columns, 1):
+            if col == '发票代码':
+                code_col = idx
+            elif col == '发票号码':
+                number_col = idx
+            elif col == '购买方税号':
+                tax_id_col = idx
+        
+        for r_idx, row_data in enumerate(data, 2):
+            for c_idx, col in enumerate(self.columns, 1):
+                value = row_data.get(col, '')
                 
-                if r_idx == 1:
-                    cell.font = Font(bold=True)
-                    cell.fill = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
-                    cell.font = Font(bold=True, color="FFFFFF")
+                cell = ws_main.cell(row=r_idx, column=c_idx)
+                
+                if c_idx == code_col or c_idx == number_col or c_idx == tax_id_col:
+                    if value and str(value).strip():
+                        cell.value = str(value)
+                        cell.number_format = '@'
+                    else:
+                        cell.value = ''
+                else:
+                    cell.value = value
+                
                 cell.alignment = Alignment(horizontal='center', vertical='center')
         
         for idx, col in enumerate(self.columns, 1):
             column_letter = chr(64 + idx)
-            max_length = max(
-                df[col].astype(str).apply(len).max(),
-                len(col)
-            )
+            max_length = len(col)
+            for row_data in data:
+                val = row_data.get(col, '')
+                if val is not None:
+                    max_length = max(max_length, len(str(val)))
             ws_main.column_dimensions[column_letter].width = min(max_length + 2, 50)
         
         if len(invoices) > 0:

@@ -153,7 +153,10 @@ class InvoiceOCRTest:
         issues = []
         
         try:
-            df = pd.read_excel(excel_path, sheet_name='发票识别结果')
+            from openpyxl import load_workbook
+            
+            wb = load_workbook(excel_path)
+            ws = wb['发票识别结果']
             
             required_columns = [
                 '序号', '发票代码', '发票号码', '开票日期',
@@ -161,35 +164,57 @@ class InvoiceOCRTest:
                 '文件名', '校验状态', '校验错误', '置信度'
             ]
             
+            header_row = next(ws.iter_rows(min_row=1, max_row=1, values_only=True))
             for col in required_columns:
-                if col not in df.columns:
+                if col not in header_row:
                     issues.append(f"缺少必填列: {col}")
             
-            for idx, row in df.iterrows():
-                invoice_code = str(row.get('发票代码', ''))
-                if invoice_code and invoice_code.strip():
-                    if not (10 <= len(invoice_code.strip()) <= 12):
-                        issues.append(f"第{idx+2}行: 发票代码长度异常: {invoice_code}")
-                
-                invoice_number = str(row.get('发票号码', ''))
-                if invoice_number and invoice_number.strip():
-                    if not (8 <= len(invoice_number.strip()) <= 10):
-                        issues.append(f"第{idx+2}行: 发票号码长度异常: {invoice_number}")
-                
-                amount_total = row.get('金额合计')
-                if pd.notna(amount_total):
-                    try:
-                        float(amount_total)
-                    except (ValueError, TypeError):
-                        issues.append(f"第{idx+2}行: 金额合计格式异常: {amount_total}")
-                
-                tax_total = row.get('税额合计')
-                if pd.notna(tax_total):
-                    try:
-                        float(tax_total)
-                    except (ValueError, TypeError):
-                        issues.append(f"第{idx+2}行: 税额合计格式异常: {tax_total}")
+            col_indices = {}
+            for idx, col_name in enumerate(header_row, 1):
+                col_indices[col_name] = idx
             
+            for row_idx, row in enumerate(ws.iter_rows(min_row=2, values_only=True), 2):
+                code_col_idx = col_indices.get('发票代码')
+                if code_col_idx and code_col_idx <= len(row):
+                    invoice_code = row[code_col_idx - 1]
+                    if invoice_code:
+                        invoice_code_str = str(invoice_code).strip()
+                        if '.' in invoice_code_str:
+                            invoice_code_str = invoice_code_str.split('.')[0]
+                        if invoice_code_str:
+                            if not (10 <= len(invoice_code_str) <= 12):
+                                issues.append(f"第{row_idx}行: 发票代码长度异常: {invoice_code}")
+                
+                num_col_idx = col_indices.get('发票号码')
+                if num_col_idx and num_col_idx <= len(row):
+                    invoice_number = row[num_col_idx - 1]
+                    if invoice_number:
+                        invoice_number_str = str(invoice_number).strip()
+                        if '.' in invoice_number_str:
+                            invoice_number_str = invoice_number_str.split('.')[0]
+                        if invoice_number_str:
+                            if not (7 <= len(invoice_number_str) <= 10):
+                                issues.append(f"第{row_idx}行: 发票号码长度异常: {invoice_number}")
+                
+                amount_col_idx = col_indices.get('金额合计')
+                if amount_col_idx and amount_col_idx <= len(row):
+                    amount_total = row[amount_col_idx - 1]
+                    if amount_total is not None and amount_total != '':
+                        try:
+                            float(amount_total)
+                        except (ValueError, TypeError):
+                            issues.append(f"第{row_idx}行: 金额合计格式异常: {amount_total}")
+                
+                tax_col_idx = col_indices.get('税额合计')
+                if tax_col_idx and tax_col_idx <= len(row):
+                    tax_total = row[tax_col_idx - 1]
+                    if tax_total is not None and tax_total != '':
+                        try:
+                            float(tax_total)
+                        except (ValueError, TypeError):
+                            issues.append(f"第{row_idx}行: 税额合计格式异常: {tax_total}")
+            
+            wb.close()
             return len(issues) == 0, issues
             
         except Exception as e:

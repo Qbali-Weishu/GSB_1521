@@ -134,7 +134,7 @@ class ImprovedInvoiceGenerator:
             ("名称：", invoice.buyer_name),
             ("纳税人识别号：", invoice.buyer_tax_id),
             ("地址、电话：", "北京市朝阳区建国路88号 010-88888888"),
-            ("开户行及账号：", "中国工商银行北京分行 6222021234567890123"),
+            ("开户行及账号：", "中国工商银行北京分行"),
         ]
         
         for label, value in buyer_info:

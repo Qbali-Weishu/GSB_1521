@@ -15,25 +15,30 @@ class ImagePreprocessor:
         else:
             gray = image.copy()
 
-        denoised = self._denoise(gray)
+        denoised = self._denoise_advanced(gray)
         
-        deskewed = self._deskew_hough(denoised)
+        deskewed = self._deskew_hough_improved(denoised)
         
-        enhanced = self._enhance(deskewed)
+        enhanced = self._enhance_advanced(deskewed)
         
-        binary = self._threshold(enhanced)
+        binary = self._threshold_advanced(enhanced)
         
         return binary
 
-    def _denoise(self, image: np.ndarray) -> np.ndarray:
-        denoised = cv2.GaussianBlur(image, (3, 3), 0)
+    def _denoise_advanced(self, image: np.ndarray) -> np.ndarray:
+        denoised = cv2.medianBlur(image, 3)
         
-        denoised = cv2.fastNlMeansDenoising(denoised, None, 5, 7, 21)
+        denoised = cv2.GaussianBlur(denoised, (3, 3), 0)
+        
+        denoised = cv2.fastNlMeansDenoising(denoised, None, 3, 5, 15)
         
         return denoised
 
-    def _deskew_hough(self, image: np.ndarray) -> np.ndarray:
-        angle = self._detect_skew_hough(image)
+    def _denoise(self, image: np.ndarray) -> np.ndarray:
+        return self._denoise_advanced(image)
+
+    def _deskew_hough_improved(self, image: np.ndarray) -> np.ndarray:
+        angle = self._detect_skew_hough_improved(image)
         
         if angle is None or abs(angle) < 0.3:
             return image
@@ -60,46 +65,83 @@ class ImagePreprocessor:
         
         return rotated
 
-    def _detect_skew_hough(self, image: np.ndarray) -> Optional[float]:
-        _, binary = cv2.threshold(image, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-        
-        kernel = np.ones((3, 3), np.uint8)
-        dilated = cv2.dilate(binary, kernel, iterations=1)
-        
-        edges = cv2.Canny(dilated, 50, 150, apertureSize=3)
-        
-        lines = cv2.HoughLinesP(
-            edges, 
-            rho=1, 
-            theta=np.pi / 180, 
-            threshold=100,
-            minLineLength=100,
-            maxLineGap=20
-        )
-        
-        if lines is None or len(lines) == 0:
-            return self._detect_skew_contour(image)
-        
+    def _deskew_hough(self, image: np.ndarray) -> np.ndarray:
+        return self._deskew_hough_improved(image)
+
+    def _detect_skew_hough_improved(self, image: np.ndarray) -> Optional[float]:
         angles = []
         
-        for line in lines:
-            x1, y1, x2, y2 = line[0]
+        binary_adaptive = cv2.adaptiveThreshold(
+            image, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+            cv2.THRESH_BINARY_INV, 21, 10
+        )
+        
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+        dilated = cv2.dilate(binary_adaptive, kernel, iterations=1)
+        
+        edges = cv2.Canny(dilated, 50, 100, apertureSize=3)
+        
+        for threshold in [60, 80, 100]:
+            for min_line_length in [60, 100]:
+                lines = cv2.HoughLinesP(
+                    edges, 
+                    rho=1, 
+                    theta=np.pi / 180, 
+                    threshold=threshold,
+                    minLineLength=min_line_length,
+                    maxLineGap=30
+                )
+                
+                if lines is not None and len(lines) > 0:
+                    for line in lines:
+                        x1, y1, x2, y2 = line[0]
+                        
+                        if x2 - x1 == 0:
+                            angle = 90.0
+                        else:
+                            angle = math.degrees(math.atan2(y2 - y1, x2 - x1))
+                        
+                        if angle < -45:
+                            angle += 90
+                        elif angle > 45:
+                            angle -= 90
+                        
+                        if abs(angle) < 45 and abs(angle) > 0.05:
+                            angles.append(angle)
+        
+        if len(angles) < 5:
+            _, binary_otsu = cv2.threshold(image, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+            dilated2 = cv2.dilate(binary_otsu, kernel, iterations=1)
+            edges2 = cv2.Canny(dilated2, 50, 100, apertureSize=3)
             
-            if x2 - x1 == 0:
-                angle = 90.0
-            else:
-                angle = math.degrees(math.atan2(y2 - y1, x2 - x1))
+            lines2 = cv2.HoughLinesP(
+                edges2, 
+                rho=1, 
+                theta=np.pi / 180, 
+                threshold=50,
+                minLineLength=50,
+                maxLineGap=30
+            )
             
-            if angle < -45:
-                angle += 90
-            elif angle > 45:
-                angle -= 90
-            
-            if abs(angle) < 45:
-                angles.append(angle)
+            if lines2 is not None and len(lines2) > 0:
+                for line in lines2:
+                    x1, y1, x2, y2 = line[0]
+                    
+                    if x2 - x1 == 0:
+                        angle = 90.0
+                    else:
+                        angle = math.degrees(math.atan2(y2 - y1, x2 - x1))
+                    
+                    if angle < -45:
+                        angle += 90
+                    elif angle > 45:
+                        angle -= 90
+                    
+                    if abs(angle) < 45 and abs(angle) > 0.05:
+                        angles.append(angle)
         
         if len(angles) == 0:
-            return self._detect_skew_contour(image)
+            return self._detect_skew_contour_improved(image)
         
         angles = np.array(angles)
         angles = angles[np.abs(angles) > 0.1]
@@ -107,13 +149,19 @@ class ImagePreprocessor:
         if len(angles) == 0:
             return 0.0
         
-        hist, bin_edges = np.histogram(angles, bins=36, range=(-45, 45))
+        hist, bin_edges = np.histogram(angles, bins=72, range=(-45, 45))
         max_bin_idx = np.argmax(hist)
         dominant_angle = (bin_edges[max_bin_idx] + bin_edges[max_bin_idx + 1]) / 2
         
+        if hist[max_bin_idx] < 3:
+            return self._detect_skew_contour_improved(image)
+        
         return -dominant_angle
 
-    def _detect_skew_contour(self, image: np.ndarray) -> Optional[float]:
+    def _detect_skew_hough(self, image: np.ndarray) -> Optional[float]:
+        return self._detect_skew_hough_improved(image)
+
+    def _detect_skew_contour_improved(self, image: np.ndarray) -> Optional[float]:
         _, binary = cv2.threshold(image, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
         
         coords = np.column_stack(np.where(binary > 0))
@@ -130,28 +178,40 @@ class ImagePreprocessor:
         
         return angle
 
-    def _enhance(self, image: np.ndarray) -> np.ndarray:
-        clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
+    def _detect_skew_contour(self, image: np.ndarray) -> Optional[float]:
+        return self._detect_skew_contour_improved(image)
+
+    def _enhance_advanced(self, image: np.ndarray) -> np.ndarray:
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
         enhanced = clahe.apply(image)
         
-        enhanced = cv2.convertScaleAbs(enhanced, alpha=1.2, beta=0)
+        laplacian = cv2.Laplacian(enhanced, cv2.CV_64F)
+        enhanced = cv2.convertScaleAbs(enhanced - 0.3 * laplacian)
+        
+        enhanced = cv2.convertScaleAbs(enhanced, alpha=1.1, beta=5)
         
         return enhanced
 
-    def _threshold(self, image: np.ndarray) -> np.ndarray:
-        binary = cv2.adaptiveThreshold(
+    def _enhance(self, image: np.ndarray) -> np.ndarray:
+        return self._enhance_advanced(image)
+
+    def _threshold_advanced(self, image: np.ndarray) -> np.ndarray:
+        binary_adaptive = cv2.adaptiveThreshold(
             image, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-            cv2.THRESH_BINARY, 11, 2
+            cv2.THRESH_BINARY, 15, 8
         )
         
-        _, otsu = cv2.threshold(image, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        _, binary_otsu = cv2.threshold(image, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         
-        combined = cv2.bitwise_and(binary, otsu)
+        binary = cv2.bitwise_and(binary_adaptive, binary_otsu)
         
         kernel = np.ones((1, 1), np.uint8)
-        combined = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, kernel)
+        binary = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel)
         
-        return combined
+        return binary
+
+    def _threshold(self, image: np.ndarray) -> np.ndarray:
+        return self._threshold_advanced(image)
 
     def add_skew_and_noise(self, image: np.ndarray, skew_angle: float = 15.0, noise_level: float = 0.05) -> np.ndarray:
         h, w = image.shape[:2]

@@ -34,7 +34,6 @@ class InvoiceOCRTool:
             return None
         
         file_name = os.path.basename(pdf_path)
-        click.echo(f"正在处理: {file_name}")
         
         try:
             if self.pdf_handler.is_text_pdf(pdf_path):
@@ -52,16 +51,22 @@ class InvoiceOCRTool:
                 click.echo(f"无法从PDF中提取图像: {file_name}")
                 return None
             
-            all_ocr_results = []
             for image in images:
-                processed_image = self.preprocessor.preprocess(image)
-                ocr_results = self.ocr_engine.recognize(processed_image)
-                all_ocr_results.extend(ocr_results)
+                invoice_original = self._try_recognize(image, preprocess=False, file_name=file_name)
+                score_original = self._score_invoice(invoice_original)
+                
+                if score_original >= 50:
+                    return invoice_original
+                
+                invoice_processed = self._try_recognize(image, preprocess=True, file_name=file_name)
+                score_processed = self._score_invoice(invoice_processed)
+                
+                if score_processed > score_original:
+                    return invoice_processed
+                else:
+                    return invoice_original
             
-            invoice = self.parser.parse_from_ocr_results(all_ocr_results, file_name=file_name)
-            self.validator.validate(invoice)
-            
-            return invoice
+            return None
             
         except Exception as e:
             click.echo(f"处理文件 {file_name} 时出错: {e}")
@@ -69,6 +74,70 @@ class InvoiceOCRTool:
                 import traceback
                 traceback.print_exc()
             return None
+    
+    def _try_recognize(self, image, preprocess: bool, file_name: str) -> Optional[InvoiceInfo]:
+        try:
+            if preprocess:
+                processed_image = self.preprocessor.preprocess(image)
+                ocr_results = self.ocr_engine.recognize(processed_image)
+            else:
+                ocr_results = self.ocr_engine.recognize(image)
+            
+            invoice = self.parser.parse_from_ocr_results(ocr_results, file_name=file_name)
+            self.validator.validate(invoice)
+            
+            return invoice
+        except Exception as e:
+            if self.debug:
+                print(f"识别失败 (preprocess={preprocess}): {e}")
+            return None
+    
+    def _score_invoice(self, invoice: Optional[InvoiceInfo]) -> int:
+        if invoice is None:
+            return -1
+        
+        score = 0
+        
+        if invoice.invoice_code:
+            code_len = len(invoice.invoice_code)
+            if 10 <= code_len <= 14:
+                score += 10
+            else:
+                score += 2
+        
+        if invoice.invoice_number:
+            num_len = len(invoice.invoice_number)
+            if 7 <= num_len <= 10:
+                score += 10
+            else:
+                score += 2
+        
+        if invoice.invoice_date:
+            score += 10
+        
+        if invoice.buyer_name:
+            score += 10
+        
+        if invoice.buyer_tax_id:
+            tax_len = len(invoice.buyer_tax_id)
+            if 15 <= tax_len <= 20:
+                if invoice.buyer_tax_id[:2] in ['91', '92', '93']:
+                    score += 15
+                else:
+                    score += 8
+            else:
+                score += 2
+        
+        if invoice.amount_total and invoice.amount_total > 0:
+            score += 10
+        
+        if invoice.tax_total and invoice.tax_total > 0:
+            score += 10
+        
+        if invoice.amount_total and invoice.tax_total:
+            score += 5
+        
+        return score
 
     def process_directory(self, directory_path: str) -> List[InvoiceInfo]:
         if not os.path.exists(directory_path):

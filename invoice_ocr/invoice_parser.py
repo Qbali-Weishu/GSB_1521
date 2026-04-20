@@ -124,13 +124,45 @@ class SmartInvoiceParser:
         return self.parse_from_ocr_results(ocr_results, file_name)
 
     def _is_valid_year(self, year: int) -> bool:
-        return 2015 <= year <= 2025
+        return 2015 <= year <= 2030
     
     def _is_valid_month(self, month: int) -> bool:
         return 1 <= month <= 12
     
     def _is_valid_day(self, day: int) -> bool:
         return 1 <= day <= 31
+    
+    def _is_likely_bank_card(self, value: str) -> bool:
+        if not value:
+            return False
+        
+        if len(value) < 15 or len(value) > 20:
+            return False
+        
+        bank_card_prefixes = [
+            '62', '60', '61', '66', '69',
+            '88', '81', '82', '83', '84', '86', '87', '89',
+            '94', '95', '96', '97', '98', '99',
+            '40', '41', '42', '43', '44', '45', '46', '47', '48', '49',
+            '50', '51', '52', '53', '54', '55', '56', '57', '58', '59',
+            '30', '31', '32', '33', '34', '35', '36', '37', '38', '39'
+        ]
+        
+        tax_id_prefixes = ['91', '92', '93']
+        
+        if len(value) >= 2:
+            prefix = value[:2]
+            if prefix in tax_id_prefixes:
+                return False
+            if prefix in bank_card_prefixes:
+                return True
+        
+        if len(value) >= 4:
+            prefix4 = value[:4]
+            if prefix4 in ['6222', '6217', '6216', '6227', '6228', '6214', '6212', '6205']:
+                return True
+        
+        return False
     
     def _find_buyer_section(self):
         buyer_keywords = ['购买方', '购买方信息', '买方信息', '付款方']
@@ -150,6 +182,7 @@ class SmartInvoiceParser:
         self.all_tax_ids = []
         self.all_amount_values = []
         self.all_company_names = []
+        self.all_possible_numbers = []
         
         for block in self.all_text_blocks:
             text = block.get('text', '')
@@ -167,6 +200,11 @@ class SmartInvoiceParser:
                         self.all_8_digit_numbers.append({
                             'value': digits, 'y': y, 'x': x, 'text': text
                         })
+                
+                if 7 <= len(digits) <= 14:
+                    self.all_possible_numbers.append({
+                        'value': digits, 'y': y, 'x': x, 'text': text, 'length': len(digits)
+                    })
             
             date_patterns = [
                 r'(\d{4})年(\d{1,2})月(\d{1,2})日',
@@ -191,30 +229,46 @@ class SmartInvoiceParser:
                     except:
                         pass
             
-            tax_pattern = r'[9][123][0-9A-Za-z]{16}'
-            tax_matches = re.findall(tax_pattern, text)
-            for tm in tax_matches:
+            tax_pattern_strict = r'[9][123][0-9A-Za-z]{16}'
+            tax_matches_strict = re.findall(tax_pattern_strict, text)
+            for tm in tax_matches_strict:
                 tm_upper = tm.upper()
                 if len(tm_upper) == 18 and tm_upper[:2] in ['91', '92', '93']:
-                    self.all_tax_ids.append({
-                        'value': tm_upper, 'y': y, 'x': x, 'text': text
-                    })
-            
-            if not self.all_tax_ids:
-                tax_pattern_loose = r'[9][123][0-9A-Za-z]{14,18}'
-                tax_matches_loose = re.findall(tax_pattern_loose, text)
-                for tm in tax_matches_loose:
-                    tm_upper = tm.upper()
-                    if len(tm_upper) >= 16 and tm_upper[:2] in ['91', '92', '93']:
+                    if not self._is_likely_bank_card(tm_upper):
                         already_exists = False
                         for existing in self.all_tax_ids:
-                            if existing['value'][:16] == tm_upper[:16]:
+                            if existing['value'] == tm_upper:
                                 already_exists = True
                                 break
                         if not already_exists:
                             self.all_tax_ids.append({
-                                'value': tm_upper, 'y': y, 'x': x, 'text': text
+                                'value': tm_upper, 'y': y, 'x': x, 'text': text, 'confidence': 1.0
                             })
+            
+            tax_pattern_loose = r'[A-Za-z0-9]{15,20}'
+            tax_matches_loose = re.findall(tax_pattern_loose, text)
+            for tm in tax_matches_loose:
+                tm_upper = tm.upper()
+                if 15 <= len(tm_upper) <= 20:
+                    if self._is_likely_bank_card(tm_upper):
+                        continue
+                    
+                    if tm_upper[:2] in ['91', '92', '93']:
+                        confidence = 0.9
+                    elif re.match(r'^[A-Z]{2}', tm_upper):
+                        confidence = 0.6
+                    else:
+                        confidence = 0.3
+                    
+                    already_exists = False
+                    for existing in self.all_tax_ids:
+                        if existing['value'][:15] == tm_upper[:15]:
+                            already_exists = True
+                            break
+                    if not already_exists:
+                        self.all_tax_ids.append({
+                            'value': tm_upper, 'y': y, 'x': x, 'text': text, 'confidence': confidence
+                        })
             
             amount_patterns = [
                 r'[￥¥¥#]?\s*([\d,]+\.\d{1,2})',
@@ -334,15 +388,18 @@ class SmartInvoiceParser:
             
             digit_matches = re.findall(r'\d+', best_code_block.get('text', ''))
             for digits in digit_matches:
-                if len(digits) == 12:
-                    self.invoice.invoice_code = digits
-                    break
+                if 10 <= len(digits) <= 14:
+                    if self._is_valid_invoice_code(digits):
+                        self.invoice.invoice_code = digits
+                        break
             
             if self.invoice.invoice_code is None:
                 nearby_codes = []
-                for code in self.all_12_digit_codes:
-                    if abs(code['y'] - keyword_y) < 1000:
-                        nearby_codes.append(code)
+                for code in self.all_possible_numbers:
+                    if 10 <= code['length'] <= 14:
+                        if abs(code['y'] - keyword_y) < 1000:
+                            if self._is_valid_invoice_code(code['value']):
+                                nearby_codes.append(code)
                 
                 if nearby_codes:
                     nearby_codes.sort(key=lambda c: abs(c['y'] - keyword_y))
@@ -355,30 +412,55 @@ class SmartInvoiceParser:
             
             digit_matches = re.findall(r'\d+', best_number_block.get('text', ''))
             for digits in digit_matches:
-                if len(digits) == 8:
+                if 7 <= len(digits) <= 10:
                     if digits != self.invoice.invoice_code:
-                        self.invoice.invoice_number = digits
-                        break
+                        if self._is_valid_invoice_number(digits):
+                            self.invoice.invoice_number = digits
+                            break
             
             if self.invoice.invoice_number is None:
                 nearby_numbers = []
-                for num in self.all_8_digit_numbers:
-                    if abs(num['y'] - keyword_y) < 1000:
-                        if num['value'] != self.invoice.invoice_code:
-                            nearby_numbers.append(num)
+                for num in self.all_possible_numbers:
+                    if 7 <= num['length'] <= 10:
+                        if abs(num['y'] - keyword_y) < 1000:
+                            if num['value'] != self.invoice.invoice_code:
+                                if self._is_valid_invoice_number(num['value']):
+                                    nearby_numbers.append(num)
                 
                 if nearby_numbers:
                     nearby_numbers.sort(key=lambda n: abs(n['y'] - keyword_y))
                     self.invoice.invoice_number = nearby_numbers[0]['value']
         
-        if self.invoice.invoice_code is None and self.all_12_digit_codes:
-            self.invoice.invoice_code = self.all_12_digit_codes[0]['value']
+        if self.invoice.invoice_code is None:
+            for code in self.all_possible_numbers:
+                if 10 <= code['length'] <= 14 and self._is_valid_invoice_code(code['value']):
+                    self.invoice.invoice_code = code['value']
+                    break
         
         if self.invoice.invoice_number is None:
-            for num in self.all_8_digit_numbers:
-                if num['value'] != self.invoice.invoice_code:
-                    self.invoice.invoice_number = num['value']
-                    break
+            for num in self.all_possible_numbers:
+                if 7 <= num['length'] <= 10 and num['value'] != self.invoice.invoice_code:
+                    if self._is_valid_invoice_number(num['value']):
+                        self.invoice.invoice_number = num['value']
+                        break
+    
+    def _is_valid_invoice_code(self, code: str) -> bool:
+        if code is None:
+            return False
+        if not re.match(r'^\d+$', code):
+            return False
+        if 10 <= len(code) <= 14:
+            return True
+        return False
+    
+    def _is_valid_invoice_number(self, number: str) -> bool:
+        if number is None:
+            return False
+        if not re.match(r'^\d+$', number):
+            return False
+        if 7 <= len(number) <= 10:
+            return True
+        return False
 
     def _extract_date(self):
         date_keywords = ['开票日期', '日期', '开票日', '票日期', '曰期']
@@ -469,42 +551,54 @@ class SmartInvoiceParser:
                     self.invoice.buyer_name = self.all_company_names[0]['value']
         
         if self.all_tax_ids:
-            if self.buyer_section_y is not None:
+            tax_keywords = ['纳税人识别号', '税号', '统一社会信用代码', '纳税人识别号：', '识别号']
+            tax_keyword_blocks = []
+            
+            for block in self.all_text_blocks:
+                text = block.get('text', '')
+                y = block.get('y', 0)
+                if FuzzyMatcher.contains_keyword(text, tax_keywords, 0.3):
+                    tax_keyword_blocks.append({'block': block, 'y': y})
+            
+            if tax_keyword_blocks:
+                tax_keyword_blocks.sort(key=lambda x: x['y'])
+                tax_y = tax_keyword_blocks[0]['y']
+                
                 nearby_taxes = []
                 for tid in self.all_tax_ids:
-                    if abs(tid['y'] - self.buyer_section_y) < 1000:
+                    if abs(tid['y'] - tax_y) < 1000:
                         nearby_taxes.append(tid)
                 
                 if nearby_taxes:
-                    nearby_taxes.sort(key=lambda t: abs(t['y'] - self.buyer_section_y))
+                    nearby_taxes.sort(key=lambda t: (-t.get('confidence', 0), abs(t['y'] - tax_y)))
                     self.invoice.buyer_tax_id = nearby_taxes[0]['value']
-                else:
-                    self.invoice.buyer_tax_id = self.all_tax_ids[0]['value']
             else:
-                tax_keywords = ['纳税人识别号', '税号', '统一社会信用代码', '纳税人识别号：']
-                tax_keyword_blocks = []
+                if self.all_tax_ids:
+                    sorted_taxes = sorted(self.all_tax_ids, key=lambda t: -t.get('confidence', 0))
+                    self.invoice.buyer_tax_id = sorted_taxes[0]['value']
+        else:
+            tax_keywords = ['纳税人识别号', '税号', '统一社会信用代码', '纳税人识别号：', '识别号']
+            tax_keyword_blocks = []
+            
+            for block in self.all_text_blocks:
+                text = block.get('text', '')
+                y = block.get('y', 0)
+                if FuzzyMatcher.contains_keyword(text, tax_keywords, 0.3):
+                    tax_keyword_blocks.append({'block': block, 'y': y})
+            
+            if tax_keyword_blocks:
+                tax_keyword_blocks.sort(key=lambda x: x['y'])
+                tax_y = tax_keyword_blocks[0]['y']
                 
                 for block in self.all_text_blocks:
-                    text = block.get('text', '')
-                    y = block.get('y', 0)
-                    if FuzzyMatcher.contains_keyword(text, tax_keywords, 0.3):
-                        tax_keyword_blocks.append({'block': block, 'y': y})
-                
-                if tax_keyword_blocks:
-                    tax_keyword_blocks.sort(key=lambda x: x['y'])
-                    tax_y = tax_keyword_blocks[0]['y']
-                    
-                    nearby_taxes = []
-                    for tid in self.all_tax_ids:
-                        if abs(tid['y'] - tax_y) < 800:
-                            nearby_taxes.append(tid)
-                    
-                    if nearby_taxes:
-                        nearby_taxes.sort(key=lambda t: abs(t['y'] - tax_y))
-                        self.invoice.buyer_tax_id = nearby_taxes[0]['value']
-                
-                if self.invoice.buyer_tax_id is None:
-                    self.invoice.buyer_tax_id = self.all_tax_ids[0]['value']
+                    if abs(block.get('y', 0) - tax_y) < 800:
+                        text = block.get('text', '')
+                        tax_matches = re.findall(r'[A-Za-z0-9]{15,20}', text)
+                        for tm in tax_matches:
+                            tm_upper = tm.upper()
+                            if 15 <= len(tm_upper) <= 20:
+                                self.invoice.buyer_tax_id = tm_upper
+                                return
 
     def _find_nearby_amount(self, keyword_y: float, exclude_value: Optional[float] = None) -> Optional[Dict]:
         nearby_amounts = []
@@ -653,9 +747,28 @@ class SmartInvoiceParser:
                 self.invoice.amount_total = self.invoice.tax_total
                 self.invoice.tax_total = temp
 
+    def _validate_and_adjust(self):
+        if self.invoice.invoice_code is not None:
+            code_len = len(self.invoice.invoice_code)
+            if code_len < 10 or code_len > 14:
+                self.invoice.validation_errors.append(f"发票代码长度异常: {code_len}位")
+        
+        if self.invoice.invoice_number is not None:
+            num_len = len(self.invoice.invoice_number)
+            if num_len < 7 or num_len > 10:
+                self.invoice.validation_errors.append(f"发票号码长度异常: {num_len}位")
+        
+        if self.invoice.buyer_tax_id is not None:
+            tax_len = len(self.invoice.buyer_tax_id)
+            if tax_len < 15 or tax_len > 20:
+                self.invoice.validation_errors.append(f"税号长度异常: {tax_len}位")
+    
     def _calculate_confidence(self) -> float:
+        self._validate_and_adjust()
+        
         filled_fields = 0
         total_fields = 7
+        confidence_penalty = 0.0
         
         fields = ['invoice_code', 'invoice_number', 'invoice_date', 
                   'buyer_name', 'buyer_tax_id', 'amount_total', 'tax_total']
@@ -664,9 +777,37 @@ class SmartInvoiceParser:
             if getattr(self.invoice, field) is not None:
                 filled_fields += 1
         
+        if self.invoice.invoice_code is not None:
+            code_len = len(self.invoice.invoice_code)
+            if code_len == 12:
+                confidence_penalty -= 0.0
+            elif 10 <= code_len <= 14:
+                confidence_penalty -= 0.05
+            else:
+                confidence_penalty -= 0.15
+        
+        if self.invoice.invoice_number is not None:
+            num_len = len(self.invoice.invoice_number)
+            if num_len == 8:
+                confidence_penalty -= 0.0
+            elif 7 <= num_len <= 10:
+                confidence_penalty -= 0.05
+            else:
+                confidence_penalty -= 0.15
+        
+        if self.invoice.buyer_tax_id is not None:
+            tax_len = len(self.invoice.buyer_tax_id)
+            if tax_len == 18:
+                confidence_penalty -= 0.0
+            elif 15 <= tax_len <= 20:
+                confidence_penalty -= 0.05
+            else:
+                confidence_penalty -= 0.15
+        
         field_ratio = filled_fields / total_fields
         
-        final_confidence = field_ratio * 0.9 + 0.1
+        final_confidence = field_ratio * 0.9 + 0.1 + confidence_penalty
+        final_confidence = max(0.1, min(0.99, final_confidence))
         
         return final_confidence
 
