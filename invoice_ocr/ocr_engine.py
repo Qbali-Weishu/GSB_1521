@@ -1,7 +1,6 @@
 import os
-from typing import List, Tuple, Optional, Dict, Any
+from typing import List, Dict, Any, Optional
 import numpy as np
-import cv2
 
 
 class OCREngine:
@@ -52,14 +51,17 @@ class OCREngine:
                     
                 text, confidence = text_info
                 
+                x_coords = [p[0] for p in box]
+                y_coords = [p[1] for p in box]
+                
                 recognized_texts.append({
                     'text': text,
                     'confidence': confidence,
                     'box': box,
-                    'x': box[0][0],
-                    'y': box[0][1],
-                    'width': box[2][0] - box[0][0],
-                    'height': box[2][1] - box[0][1]
+                    'x': min(x_coords),
+                    'y': min(y_coords),
+                    'width': max(x_coords) - min(x_coords),
+                    'height': max(y_coords) - min(y_coords)
                 })
         
         recognized_texts.sort(key=lambda x: (x['y'], x['x']))
@@ -69,10 +71,3 @@ class OCREngine:
     def recognize_full_text(self, image: np.ndarray) -> str:
         results = self.recognize(image)
         return "\n".join([r['text'] for r in results])
-
-    def batch_recognize(self, images: List[np.ndarray]) -> List[List[Dict[str, Any]]]:
-        all_results = []
-        for image in images:
-            results = self.recognize(image)
-            all_results.append(results)
-        return all_results

@@ -1,7 +1,7 @@
 import os
 import json
 import pandas as pd
-from typing import Dict, List, Tuple, Any
+from typing import Dict, List, Tuple, Any, Optional
 from dataclasses import dataclass
 
 
@@ -268,7 +268,7 @@ class InvoiceOCRTest:
 
 def run_test(invoices_dir: str = "demo_invoices", 
              output_excel: str = "invoice_results.xlsx") -> Tuple[float, bool]:
-    from invoice_ocr.main import InvoiceOCRTool
+    from invoice_ocr import InvoiceOCRTool
     
     print("=" * 80)
     print("开始运行发票OCR识别测试")

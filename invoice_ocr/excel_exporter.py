@@ -1,6 +1,9 @@
 import os
 from typing import List, Optional
 import pandas as pd
+from openpyxl import Workbook
+from openpyxl.utils.dataframe import dataframe_to_rows
+from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
 from .invoice_parser import InvoiceInfo
 
 
@@ -40,49 +43,64 @@ class ExcelExporter:
         if output_dir and not os.path.exists(output_dir):
             os.makedirs(output_dir)
         
-        with pd.ExcelWriter(output_path, engine='openpyxl') as writer:
-            df.to_excel(writer, index=False, sheet_name='发票识别结果')
+        wb = Workbook()
+        
+        ws_main = wb.active
+        ws_main.title = '发票识别结果'
+        
+        for r_idx, row in enumerate(dataframe_to_rows(df, index=False, header=True), 1):
+            for c_idx, value in enumerate(row, 1):
+                cell = ws_main.cell(row=r_idx, column=c_idx, value=value)
+                
+                if r_idx == 1:
+                    cell.font = Font(bold=True)
+                    cell.fill = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
+                    cell.font = Font(bold=True, color="FFFFFF")
+                cell.alignment = Alignment(horizontal='center', vertical='center')
+        
+        for idx, col in enumerate(self.columns, 1):
+            column_letter = chr(64 + idx)
+            max_length = max(
+                df[col].astype(str).apply(len).max(),
+                len(col)
+            )
+            ws_main.column_dimensions[column_letter].width = min(max_length + 2, 50)
+        
+        if len(invoices) > 0:
+            total_count = len(invoices)
+            valid_count = sum(1 for inv in invoices if len(inv.validation_errors) == 0)
+            invalid_count = total_count - valid_count
             
-            worksheet = writer.sheets['发票识别结果']
+            total_amount = sum(inv.amount_total for inv in invoices if inv.amount_total is not None)
+            total_tax = sum(inv.tax_total for inv in invoices if inv.tax_total is not None)
             
-            for idx, col in enumerate(self.columns):
-                column_letter = chr(65 + idx)
-                max_length = max(
-                    df[col].astype(str).apply(len).max(),
-                    len(col)
-                )
-                worksheet.column_dimensions[column_letter].width = min(max_length + 2, 50)
+            ws_summary = wb.create_sheet('统计汇总')
+            
+            summary_data = [
+                ['统计项', '数值'],
+                ['总发票数', total_count],
+                ['校验通过数', valid_count],
+                ['校验失败数', invalid_count],
+                ['金额合计', total_amount],
+                ['税额合计', total_tax],
+                ['价税合计', total_amount + total_tax],
+            ]
+            
+            for r_idx, row in enumerate(summary_data, 1):
+                for c_idx, value in enumerate(row, 1):
+                    cell = ws_summary.cell(row=r_idx, column=c_idx, value=value)
+                    if r_idx == 1:
+                        cell.font = Font(bold=True)
+                        cell.fill = PatternFill(start_color="70AD47", end_color="70AD47", fill_type="solid")
+                        cell.font = Font(bold=True, color="FFFFFF")
+                    cell.alignment = Alignment(horizontal='center', vertical='center')
+            
+            ws_summary.column_dimensions['A'].width = 15
+            ws_summary.column_dimensions['B'].width = 20
+        
+        wb.save(output_path)
         
         return output_path
 
     def export_summary(self, invoices: List[InvoiceInfo], output_path: str) -> str:
-        total_count = len(invoices)
-        valid_count = sum(1 for inv in invoices if len(inv.validation_errors) == 0)
-        invalid_count = total_count - valid_count
-        
-        total_amount = sum(inv.amount_total for inv in invoices if inv.amount_total is not None)
-        total_tax = sum(inv.tax_total for inv in invoices if inv.tax_total is not None)
-        
-        summary_data = [
-            {'统计项': '总发票数', '数值': total_count},
-            {'统计项': '校验通过数', '数值': valid_count},
-            {'统计项': '校验失败数', '数值': invalid_count},
-            {'统计项': '金额合计', '数值': total_amount},
-            {'统计项': '税额合计', '数值': total_tax},
-        ]
-        
-        df_summary = pd.DataFrame(summary_data)
-        
-        output_dir = os.path.dirname(output_path)
-        if output_dir and not os.path.exists(output_dir):
-            os.makedirs(output_dir)
-        
-        self.export(invoices, output_path)
-        
-        from openpyxl import load_workbook
-        
-        book = load_workbook(output_path)
-        with pd.ExcelWriter(output_path, engine='openpyxl', mode='a') as writer:
-            df_summary.to_excel(writer, index=False, sheet_name='统计汇总')
-        
-        return output_path
+        return self.export(invoices, output_path)

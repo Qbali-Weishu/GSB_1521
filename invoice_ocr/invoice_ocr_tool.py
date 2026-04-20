@@ -3,10 +3,10 @@ import sys
 from typing import List, Optional
 import click
 
-from .pdf_processor import PDFProcessor
-from .preprocessing import ImagePreprocessor
+from .pdf_handler import PDFHandler
+from .image_preprocessor import ImagePreprocessor
 from .ocr_engine import OCREngine
-from .invoice_parser import InvoiceParser, InvoiceInfo
+from .invoice_parser import CoordinateBasedParser, InvoiceInfo
 from .validator import InvoiceValidator
 from .excel_exporter import ExcelExporter
 
@@ -17,10 +17,10 @@ class InvoiceOCRTool:
         self.dpi = dpi
         self.debug = debug
         
-        self.pdf_processor = PDFProcessor(dpi=dpi)
+        self.pdf_handler = PDFHandler(dpi=dpi)
         self.preprocessor = ImagePreprocessor(debug=debug)
         self.ocr_engine: Optional[OCREngine] = None
-        self.invoice_parser = InvoiceParser()
+        self.parser = CoordinateBasedParser()
         self.validator = InvoiceValidator()
         self.excel_exporter = ExcelExporter()
 
@@ -37,16 +37,16 @@ class InvoiceOCRTool:
         click.echo(f"正在处理: {file_name}")
         
         try:
-            if self.pdf_processor.is_text_pdf(pdf_path):
-                text = self.pdf_processor.extract_text_directly(pdf_path)
+            if self.pdf_handler.is_text_pdf(pdf_path):
+                text = self.pdf_handler.extract_text_directly(pdf_path)
                 if text:
-                    invoice = self.invoice_parser.parse_from_text(text, file_name=file_name)
+                    invoice = self.parser.parse_from_plain_text(text, file_name=file_name)
                     self.validator.validate(invoice)
                     return invoice
             
             self._init_ocr()
             
-            images = self.pdf_processor.process_pdf(pdf_path)
+            images = self.pdf_handler.pdf_to_images(pdf_path)
             
             if not images:
                 click.echo(f"无法从PDF中提取图像: {file_name}")
@@ -58,7 +58,7 @@ class InvoiceOCRTool:
                 ocr_results = self.ocr_engine.recognize(processed_image)
                 all_ocr_results.extend(ocr_results)
             
-            invoice = self.invoice_parser.parse(all_ocr_results, file_name=file_name)
+            invoice = self.parser.parse_from_ocr_results(all_ocr_results, file_name=file_name)
             self.validator.validate(invoice)
             
             return invoice
@@ -95,10 +95,7 @@ class InvoiceOCRTool:
         return invoices
 
     def export_results(self, invoices: List[InvoiceInfo], output_path: str, include_summary: bool = True) -> str:
-        if include_summary:
-            return self.excel_exporter.export_summary(invoices, output_path)
-        else:
-            return self.excel_exporter.export(invoices, output_path)
+        return self.excel_exporter.export(invoices, output_path)
 
 
 @click.command()
@@ -127,7 +124,7 @@ def main(input_dir: str, output: str, use_gpu: bool, dpi: int, debug: bool):
     click.echo("-" * 60)
     click.echo(f"成功处理 {len(invoices)} 个发票")
     
-    output_path = tool.export_results(invoices, output, include_summary=True)
+    output_path = tool.export_results(invoices, output)
     click.echo(f"结果已导出到: {output_path}")
     
     valid_count = sum(1 for inv in invoices if len(inv.validation_errors) == 0)

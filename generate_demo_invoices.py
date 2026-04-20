@@ -1,14 +1,9 @@
 import os
 import random
+import json
 from datetime import datetime, timedelta
 from typing import Dict, List, Tuple
 from faker import Faker
-from reportlab.lib.pagesizes import A4
-from reportlab.lib import colors
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Table, TableStyle, Spacer
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont
 from PIL import Image, ImageDraw, ImageFont
 import numpy as np
 import cv2
@@ -19,6 +14,8 @@ try:
     chinese_font = "/System/Library/Fonts/PingFang.ttc"
     if not os.path.exists(chinese_font):
         chinese_font = "/System/Library/Fonts/STHeiti Light.ttc"
+    if not os.path.exists(chinese_font):
+        chinese_font = "/System/Library/Fonts/Helvetica.ttc"
 except:
     chinese_font = None
 
@@ -74,252 +71,153 @@ class InvoiceData:
         }
 
 
-class PDFInvoiceGenerator:
+class ImprovedInvoiceGenerator:
     def __init__(self, output_dir: str):
         self.output_dir = output_dir
         os.makedirs(output_dir, exist_ok=True)
         
-    def generate_text_pdf(self, invoice: InvoiceData, filename: str) -> str:
-        filepath = os.path.join(self.output_dir, filename)
-        
-        doc = SimpleDocTemplate(filepath, pagesize=A4)
-        styles = getSampleStyleSheet()
-        
-        title_style = ParagraphStyle(
-            'TitleStyle',
-            parent=styles['Title'],
-            fontSize=24,
-            spaceAfter=30,
-            alignment=1
-        )
-        
-        normal_style = ParagraphStyle(
-            'NormalStyle',
-            parent=styles['Normal'],
-            fontSize=12,
-            spaceAfter=6
-        )
-        
-        elements = []
-        
-        elements.append(Paragraph("增值税普通发票", title_style))
-        elements.append(Spacer(1, 20))
-        
-        info_data = [
-            ["发票代码：", invoice.invoice_code, "发票号码：", invoice.invoice_number],
-            ["开票日期：", invoice.invoice_date, "", ""],
-        ]
-        
-        info_table = Table(info_data, colWidths=[100, 150, 100, 150])
-        info_table.setStyle(TableStyle([
-            ('FONTNAME', (0, 0), (-1, -1), 'Helvetica'),
-            ('FONTSIZE', (0, 0), (-1, -1), 12),
-            ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
-            ('TOPPADDING', (0, 0), (-1, -1), 6),
-            ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
-        ]))
-        elements.append(info_table)
-        elements.append(Spacer(1, 30))
-        
-        elements.append(Paragraph("购买方信息", ParagraphStyle(
-            'BuyerTitle', parent=styles['Heading2'], fontSize=14, spaceAfter=12
-        )))
-        
-        buyer_data = [
-            ["名称：", invoice.buyer_name],
-            ["纳税人识别号：", invoice.buyer_tax_id],
-            ["地址、电话：", "北京市朝阳区建国路88号 010-88888888"],
-            ["开户行及账号：", "中国工商银行北京分行 6222021234567890123"],
-        ]
-        
-        buyer_table = Table(buyer_data, colWidths=[120, 350])
-        buyer_table.setStyle(TableStyle([
-            ('FONTNAME', (0, 0), (-1, -1), 'Helvetica'),
-            ('FONTSIZE', (0, 0), (-1, -1), 11),
-            ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
-            ('TOPPADDING', (0, 0), (-1, -1), 4),
-            ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
-        ]))
-        elements.append(buyer_table)
-        elements.append(Spacer(1, 30))
-        
-        elements.append(Paragraph("货物或应税劳务、服务信息", ParagraphStyle(
-            'GoodsTitle', parent=styles['Heading2'], fontSize=14, spaceAfter=12
-        )))
-        
-        goods_data = [
-            ["货物或应税劳务名称", "规格型号", "单位", "数量", "单价", "金额", "税率", "税额"],
-            ["咨询服务费", "", "次", "1", f"{invoice.amount_total:.2f}", f"{invoice.amount_total:.2f}", f"{invoice.tax_total/invoice.amount_total*100:.0f}%", f"{invoice.tax_total:.2f}"],
-            ["", "", "", "", "", "", "", ""],
-            ["合计", "", "", "", "", f"{invoice.amount_total:.2f}", "", f"{invoice.tax_total:.2f}"],
-        ]
-        
-        goods_table = Table(goods_data, colWidths=[100, 60, 50, 50, 80, 80, 50, 80])
-        goods_table.setStyle(TableStyle([
-            ('FONTNAME', (0, 0), (-1, -1), 'Helvetica'),
-            ('FONTSIZE', (0, 0), (-1, -1), 10),
-            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
-            ('GRID', (0, 0), (-1, -1), 1, colors.black),
-            ('TOPPADDING', (0, 0), (-1, -1), 8),
-            ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
-            ('BACKGROUND', (0, 0), (-1, 0), colors.lightgrey),
-        ]))
-        elements.append(goods_table)
-        elements.append(Spacer(1, 20))
-        
-        summary_data = [
-            ["金额合计（大写）", f"¥{invoice.amount_total + invoice.tax_total:.2f}", "（小写）", f"¥{invoice.amount_total + invoice.tax_total:.2f}"],
-        ]
-        
-        summary_table = Table(summary_data, colWidths=[150, 100, 80, 150])
-        summary_table.setStyle(TableStyle([
-            ('FONTNAME', (0, 0), (-1, -1), 'Helvetica'),
-            ('FONTSIZE', (0, 0), (-1, -1), 11),
-            ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
-            ('TOPPADDING', (0, 0), (-1, -1), 6),
-            ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
-        ]))
-        elements.append(summary_table)
-        
-        doc.build(elements)
-        return filepath
+    def _get_font(self, size: int):
+        try:
+            if chinese_font and os.path.exists(chinese_font):
+                return ImageFont.truetype(chinese_font, size)
+        except:
+            pass
+        return ImageFont.load_default()
     
-    def generate_scanned_pdf(self, invoice: InvoiceData, filename: str, add_skew: bool = False, add_noise: bool = False) -> str:
-        img = Image.new('RGB', (2480, 3508), color='white')
+    def generate_invoice_image(self, invoice: InvoiceData, add_skew: bool = False, add_noise: bool = False) -> np.ndarray:
+        img_width = 2480
+        img_height = 3508
+        img = Image.new('RGB', (img_width, img_height), color='white')
         draw = ImageDraw.Draw(img)
         
-        try:
-            font_title = ImageFont.truetype(chinese_font, 72)
-            font_normal = ImageFont.truetype(chinese_font, 36)
-            font_small = ImageFont.truetype(chinese_font, 28)
-        except:
-            font_title = ImageFont.load_default()
-            font_normal = ImageFont.load_default()
-            font_small = ImageFont.load_default()
+        font_title = self._get_font(90)
+        font_large = self._get_font(52)
+        font_normal = self._get_font(42)
+        font_small = self._get_font(36)
         
-        y_pos = 150
-        draw.text((1240, y_pos), "增值税普通发票", font=font_title, fill='black', anchor='mm')
+        y = 120
+        title = "增值税普通发票"
+        bbox = draw.textbbox((0, 0), title, font=font_title)
+        text_width = bbox[2] - bbox[0]
+        x = (img_width - text_width) // 2
+        draw.text((x, y), title, font=font_title, fill='black')
+        y += 150
         
-        y_pos += 150
-        draw.text((200, y_pos), f"发票代码：{invoice.invoice_code}", font=font_normal, fill='black')
-        draw.text((1300, y_pos), f"发票号码：{invoice.invoice_number}", font=font_normal, fill='black')
+        draw.line([(100, y), (img_width - 100, y)], fill='gray', width=2)
+        y += 40
         
-        y_pos += 80
-        draw.text((200, y_pos), f"开票日期：{invoice.invoice_date}", font=font_normal, fill='black')
+        line1_texts = [
+            ("发票代码：", 150),
+            (invoice.invoice_code, 400),
+            ("发票号码：", 900),
+            (invoice.invoice_number, 1150),
+        ]
+        for text, x in line1_texts:
+            draw.text((x, y), text, font=font_normal, fill='black')
+        y += 80
         
-        y_pos += 120
-        draw.text((200, y_pos), "购买方信息", font=font_normal, fill='black')
+        line2_texts = [
+            ("开票日期：", 150),
+            (invoice.invoice_date, 400),
+        ]
+        for text, x in line2_texts:
+            draw.text((x, y), text, font=font_normal, fill='black')
+        y += 120
         
-        y_pos += 80
-        draw.text((200, y_pos), f"名称：{invoice.buyer_name}", font=font_small, fill='black')
+        draw.line([(100, y), (img_width - 100, y)], fill='gray', width=2)
+        y += 60
         
-        y_pos += 60
-        draw.text((200, y_pos), f"纳税人识别号：{invoice.buyer_tax_id}", font=font_small, fill='black')
+        draw.text((150, y), "购买方信息", font=font_large, fill='black')
+        y += 80
         
-        y_pos += 60
-        draw.text((200, y_pos), "地址、电话：北京市朝阳区建国路88号 010-88888888", font=font_small, fill='black')
+        buyer_info = [
+            ("名称：", invoice.buyer_name),
+            ("纳税人识别号：", invoice.buyer_tax_id),
+            ("地址、电话：", "北京市朝阳区建国路88号 010-88888888"),
+            ("开户行及账号：", "中国工商银行北京分行 6222021234567890123"),
+        ]
         
-        y_pos += 60
-        draw.text((200, y_pos), "开户行及账号：中国工商银行北京分行 6222021234567890123", font=font_small, fill='black')
+        for label, value in buyer_info:
+            draw.text((150, y), label, font=font_normal, fill='black')
+            label_bbox = draw.textbbox((0, 0), label, font=font_normal)
+            value_x = 150 + label_bbox[2] - label_bbox[0] + 20
+            draw.text((value_x, y), value, font=font_normal, fill='black')
+            y += 70
         
-        y_pos += 120
-        draw.text((200, y_pos), "货物或应税劳务、服务信息", font=font_normal, fill='black')
+        y += 60
+        draw.line([(100, y), (img_width - 100, y)], fill='gray', width=2)
+        y += 60
         
-        y_pos += 80
-        table_y_start = y_pos
-        draw.rectangle([(200, y_pos), (2280, y_pos + 60)], outline='black')
-        cols = [200, 600, 800, 950, 1150, 1450, 1700, 1950, 2280]
-        for x in cols:
-            draw.line([(x, y_pos), (x, y_pos + 60)], fill='black', width=2)
+        draw.text((150, y), "金额合计", font=font_large, fill='black')
+        y += 80
         
-        headers = ["货物名称", "规格", "单位", "数量", "单价", "金额", "税率", "税额"]
-        for i, h in enumerate(headers):
-            x_center = (cols[i] + cols[i+1]) // 2
-            draw.text((x_center, y_pos + 30), h, font=font_small, fill='black', anchor='mm')
+        amount_text = f"金额：￥{invoice.amount_total:.2f}"
+        tax_text = f"税额：￥{invoice.tax_total:.2f}"
         
-        y_pos += 60
-        draw.rectangle([(200, y_pos), (2280, y_pos + 50)], outline='black')
-        for x in cols:
-            draw.line([(x, y_pos), (x, y_pos + 50)], fill='black', width=2)
+        draw.text((150, y), amount_text, font=font_normal, fill='black')
+        draw.text((900, y), tax_text, font=font_normal, fill='black')
+        y += 80
         
-        row_data = ["咨询服务费", "", "次", "1", f"{invoice.amount_total:.2f}", f"{invoice.amount_total:.2f}", f"{invoice.tax_total/invoice.amount_total*100:.0f}%", f"{invoice.tax_total:.2f}"]
-        for i, d in enumerate(row_data):
-            x_center = (cols[i] + cols[i+1]) // 2
-            draw.text((x_center, y_pos + 25), d, font=font_small, fill='black', anchor='mm')
-        
-        y_pos += 50
-        draw.rectangle([(200, y_pos), (2280, y_pos + 50)], outline='black')
-        for x in cols:
-            draw.line([(x, y_pos), (x, y_pos + 50)], fill='black', width=2)
-        
-        totals = ["合计", "", "", "", "", f"{invoice.amount_total:.2f}", "", f"{invoice.tax_total:.2f}"]
-        for i, t in enumerate(totals):
-            x_center = (cols[i] + cols[i+1]) // 2
-            draw.text((x_center, y_pos + 25), t, font=font_small, fill='black', anchor='mm')
-        
-        y_pos += 100
-        draw.text((200, y_pos), f"金额合计（大写）：¥{invoice.amount_total + invoice.tax_total:.2f}", font=font_normal, fill='black')
+        total_amount = invoice.amount_total + invoice.tax_total
+        total_text = f"价税合计（大写）：￥{total_amount:.2f}"
+        draw.text((150, y), total_text, font=font_large, fill='black')
         
         img_array = np.array(img)
         
-        if add_skew or add_noise:
-            if add_skew:
-                angle = random.uniform(8, 20)
-                if random.random() > 0.5:
-                    angle = -angle
-                
-                h, w = img_array.shape[:2]
-                center = (w // 2, h // 2)
-                M = cv2.getRotationMatrix2D(center, angle, 1.0)
-                
-                cos = np.abs(M[0, 0])
-                sin = np.abs(M[0, 1])
-                new_w = int((h * sin) + (w * cos))
-                new_h = int((h * cos) + (w * sin))
-                
-                M[0, 2] += (new_w / 2) - center[0]
-                M[1, 2] += (new_h / 2) - center[1]
-                
-                img_array = cv2.warpAffine(
-                    img_array, M, (new_w, new_h),
-                    flags=cv2.INTER_CUBIC,
-                    borderMode=cv2.BORDER_CONSTANT,
-                    borderValue=(255, 255, 255)
-                )
+        if add_skew:
+            angle = random.uniform(8, 20)
+            if random.random() > 0.5:
+                angle = -angle
             
-            if add_noise:
-                row, col, ch = img_array.shape
-                mean = 0
-                var = random.randint(50, 150)
-                sigma = var ** 0.5
-                gauss = np.random.normal(mean, sigma, (row, col, ch))
-                gauss = gauss.reshape(row, col, ch)
-                img_array = img_array + gauss
-                img_array = np.clip(img_array, 0, 255).astype(np.uint8)
-                
-                blur_kernel = random.randint(3, 7)
-                if blur_kernel % 2 == 0:
-                    blur_kernel += 1
-                img_array = cv2.GaussianBlur(img_array, (blur_kernel, blur_kernel), 0)
+            h, w = img_array.shape[:2]
+            center = (w // 2, h // 2)
+            M = cv2.getRotationMatrix2D(center, angle, 1.0)
+            
+            cos = np.abs(M[0, 0])
+            sin = np.abs(M[0, 1])
+            new_w = int((h * sin) + (w * cos))
+            new_h = int((h * cos) + (w * sin))
+            
+            M[0, 2] += (new_w / 2) - center[0]
+            M[1, 2] += (new_h / 2) - center[1]
+            
+            img_array = cv2.warpAffine(
+                img_array, M, (new_w, new_h),
+                flags=cv2.INTER_CUBIC,
+                borderMode=cv2.BORDER_CONSTANT,
+                borderValue=(255, 255, 255)
+            )
         
-        processed_img = Image.fromarray(img_array.astype(np.uint8))
+        if add_noise:
+            row, col, ch = img_array.shape
+            mean = 0
+            var = random.randint(30, 80)
+            sigma = var ** 0.5
+            gauss = np.random.normal(mean, sigma, (row, col, ch))
+            img_array = img_array + gauss
+            img_array = np.clip(img_array, 0, 255).astype(np.uint8)
+            
+            blur_kernel = random.randint(3, 5)
+            if blur_kernel % 2 == 0:
+                blur_kernel += 1
+            img_array = cv2.GaussianBlur(img_array, (blur_kernel, blur_kernel), 0)
         
-        temp_img_path = os.path.join(self.output_dir, "temp_invoice.png")
-        processed_img.save(temp_img_path, dpi=(300, 300))
-        
+        return img_array.astype(np.uint8)
+    
+    def save_image_as_pdf(self, image_array: np.ndarray, pdf_path: str):
+        img = Image.fromarray(image_array)
+        img.save(pdf_path, "PDF", resolution=300.0)
+        return pdf_path
+    
+    def generate_invoice(self, invoice: InvoiceData, filename: str, add_skew: bool = False, add_noise: bool = False) -> str:
+        img_array = self.generate_invoice_image(invoice, add_skew=add_skew, add_noise=add_noise)
         pdf_path = os.path.join(self.output_dir, filename)
-        
-        img_pdf = Image.open(temp_img_path)
-        img_pdf.save(pdf_path, "PDF", resolution=300.0)
-        
-        if os.path.exists(temp_img_path):
-            os.remove(temp_img_path)
-        
+        self.save_image_as_pdf(img_array, pdf_path)
         return pdf_path
 
 
 def generate_all_invoices(output_dir: str = "demo_invoices", count: int = 30, noisy_count: int = 5) -> Tuple[List[Dict], str]:
-    generator = PDFInvoiceGenerator(output_dir)
+    generator = ImprovedInvoiceGenerator(output_dir)
     
     invoices_data = []
     
@@ -329,22 +227,17 @@ def generate_all_invoices(output_dir: str = "demo_invoices", count: int = 30, no
         add_skew = i < noisy_count
         add_noise = i < noisy_count
         
-        is_electronic = (i >= noisy_count) and (i % 2 == 0)
-        
-        if is_electronic:
-            filename = f"invoice_{i+1:03d}_electronic.pdf"
-            pdf_path = generator.generate_text_pdf(invoice_data, filename)
-            invoice_type = "electronic"
+        if add_skew or add_noise:
+            filename = f"invoice_{i+1:03d}_scanned_noisy.pdf"
+            invoice_type = "scanned_noisy"
         else:
-            if add_skew or add_noise:
-                filename = f"invoice_{i+1:03d}_scanned_noisy.pdf"
-            else:
-                filename = f"invoice_{i+1:03d}_scanned.pdf"
-            pdf_path = generator.generate_scanned_pdf(
-                invoice_data, filename, 
-                add_skew=add_skew, add_noise=add_noise
-            )
-            invoice_type = "scanned_noisy" if (add_skew or add_noise) else "scanned"
+            filename = f"invoice_{i+1:03d}_scanned.pdf"
+            invoice_type = "scanned"
+        
+        pdf_path = generator.generate_invoice(
+            invoice_data, filename, 
+            add_skew=add_skew, add_noise=add_noise
+        )
         
         invoice_dict = invoice_data.to_dict()
         invoice_dict['filename'] = filename
@@ -354,7 +247,6 @@ def generate_all_invoices(output_dir: str = "demo_invoices", count: int = 30, no
         
         print(f"生成: {filename} (类型: {invoice_type})")
     
-    import json
     ground_truth_path = os.path.join(output_dir, "ground_truth.json")
     with open(ground_truth_path, 'w', encoding='utf-8') as f:
         json.dump(invoices_data, f, ensure_ascii=False, indent=2)
