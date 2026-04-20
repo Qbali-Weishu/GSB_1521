@@ -281,11 +281,14 @@ class SmartInvoiceParser:
                     try:
                         amt = float(re.sub(r'[,，]', '', amt_str))
                         if amt > 0:
-                            has_exclude_kw = FuzzyMatcher.fuzzy_contains(text, ['价税', '大写'], 0.3)
+                            has_exclude_keyword_exact = '价税' in text or '大写' in text
+                            has_exclude_kw = has_exclude_keyword_exact or FuzzyMatcher.fuzzy_contains(text, ['价税', '大写'], 0.8)
                             
                             has_amount_kw = False
                             has_tax_kw = False
-                            has_total_kw = FuzzyMatcher.fuzzy_contains(text, ['价税合计', '合计', '总计', '大写'], 0.3)
+                            
+                            has_total_keyword_exact = '价税合计' in text or '合计' in text or '总计' in text or '大写' in text
+                            has_total_kw = has_total_keyword_exact or FuzzyMatcher.fuzzy_contains(text, ['价税合计', '合计', '总计', '大写'], 0.7)
                             
                             if not has_exclude_kw:
                                 text_clean = re.sub(r'[\s:：￥¥¥#]+', '', text)
